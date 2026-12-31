@@ -1,0 +1,72 @@
+name: Baba Labsh APK Builder
+
+on:
+  push:
+    paths:
+      - "incoming/project.zip"
+      - ".github/workflows/build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout builder repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Extract uploaded project
+        shell: bash
+        run: |
+          test -f incoming/project.zip || { echo "incoming/project.zip is missing"; exit 1; }
+          mkdir -p project
+          unzip -q incoming/project.zip -d project
+          if [ -f project/pubspec.yaml ]; then
+            ROOT="project"
+          else
+            ROOT="$(find project -mindepth 2 -maxdepth 3 -name pubspec.yaml -printf '%h\n' | head -n 1)"
+          fi
+          test -n "$ROOT" || { echo "ZIP must contain a Flutter project with pubspec.yaml"; exit 1; }
+          echo "PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
+
+      - name: Generate Android platform
+        shell: bash
+        run: |
+          cd "$PROJECT_ROOT"
+          flutter create --platforms=android .
+          rm -rf test
+          mkdir -p android/app/src/main
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if ! grep -q 'android.permission.INTERNET' "$MANIFEST"; then
+            sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\\n    <application#' "$MANIFEST"
+          fi
+
+      - name: Build release APK
+        shell: bash
+        run: |
+          cd "$PROJECT_ROOT"
+          flutter pub get
+          flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: baba-labsh-release-apk
+          path: ${{ env.PROJECT_ROOT }}/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
